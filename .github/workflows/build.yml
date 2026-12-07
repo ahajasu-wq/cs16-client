@@ -20,10 +20,16 @@ jobs:
           submodules: recursive
       - name: Fetch YaPB history
         run: git -C 3rdparty/yapb fetch --unshallow origin
-      - name: Apply ReGameDLL patch
+      - name: Apply client patch
+        run: |
+          git apply --check cs16-smoke.patch
+          git apply cs16-smoke.patch
+      - name: Apply ReGameDLL patches
         run: |
           git -C 3rdparty/ReGameDLL_CS apply --check "$GITHUB_WORKSPACE/regame-killreward.patch"
           git -C 3rdparty/ReGameDLL_CS apply "$GITHUB_WORKSPACE/regame-killreward.patch"
+          git -C 3rdparty/ReGameDLL_CS apply --check "$GITHUB_WORKSPACE/regame-smoke.patch"
+          git -C 3rdparty/ReGameDLL_CS apply "$GITHUB_WORKSPACE/regame-smoke.patch"
       - name: Install dependencies
         run: |
           sudo dpkg --add-architecture i386
