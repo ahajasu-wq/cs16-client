@@ -1,0 +1,110 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] cl_followrecoil: crosshair follows recoil like CS2
+
+cl_followrecoil (0..1, default 0) moves that part of the weapon punch from
+the view shake to the crosshair. The crosshair offset is computed from the
+vertical fov of a 4:3 screen (r_adjust_fov), so it matches on wide screens.
+---
+diff --git a/cl_dll/ammo.cpp b/cl_dll/ammo.cpp
+--- a/cl_dll/ammo.cpp
++++ b/cl_dll/ammo.cpp
+@@ -25,6 +25,7 @@
+ #include "pm_shared.h"
+ 
+ #include <string.h>
++#include <math.h>
+ #include <stdio.h>
+ #include "strl.h"
+ 
+@@ -1521,6 +1522,9 @@ void CHudAmmo::DrawCrosshairPadding( int _pad, int _x0, int _y0, int _x1, int _y1 )
+ 	DrawUtils::Draw2DQuad( x1, y0, x1 + pad, y1 );             // right part
+ }
+ 
++extern float g_vCrossRecoil[2];
++extern float g_flCrossRecoilTime;
++
+ void CHudAmmo::DrawCrosshair( int weaponId )
+ {
+ 	int center_x, center_y;
+@@ -1533,6 +1537,34 @@ void CHudAmmo::DrawCrosshair( int weaponId )
+ 	center_x = ( ScreenWidth / 2 ) * gHUD.m_flScale;
+ 	center_y = ( ScreenHeight / 2 ) * gHUD.m_flScale;
+ 
++	// crosshair follows recoil, see cl_followrecoil in view.cpp
++	if ( ( g_vCrossRecoil[0] != 0.0f || g_vCrossRecoil[1] != 0.0f ) && fabs( gEngfuncs.GetClientTime() - g_flCrossRecoilTime ) < 0.25 )
++	{
++		// real screen size in pixels
++		const float recoilW = ScreenWidth * gHUD.m_flScale;
++		const float recoilH = ScreenHeight * gHUD.m_flScale;
++		const float recoilFov = gHUD.m_iFOV > 0 ? (float)gHUD.m_iFOV : 90.0f;
++
++		// with r_adjust_fov (default) the engine keeps the vertical fov of a 4:3 screen,
++		// so a wider screen only gets a wider horizontal fov
++		cvar_t *adjustFov = gEngfuncs.pfnGetCvarPointer( "r_adjust_fov" );
++		const bool adjusted = !adjustFov || adjustFov->value != 0.0f;
++		const float recoilBase = ( adjusted && recoilW > recoilH * 4.0f / 3.0f ) ? recoilH * 4.0f / 3.0f : recoilW;
++		const float recoilPixels = recoilBase * 0.5f / tanf( recoilFov * 3.14159265f / 360.0f );
++		const float recoilLimitX = recoilW * 0.45f;
++		const float recoilLimitY = recoilH * 0.45f;
++
++		// view angles: pitch is negative when looking up, yaw is positive when looking left
++		float dx = -tanf( g_vCrossRecoil[1] * 3.14159265f / 180.0f ) * recoilPixels;
++		float dy = tanf( g_vCrossRecoil[0] * 3.14159265f / 180.0f ) * recoilPixels;
++
++		if ( dx < -recoilLimitX ) dx = -recoilLimitX; else if ( dx > recoilLimitX ) dx = recoilLimitX;
++		if ( dy < -recoilLimitY ) dy = -recoilLimitY; else if ( dy > recoilLimitY ) dy = recoilLimitY;
++
++		center_x += (int)floorf( dx + 0.5f );
++		center_y += (int)floorf( dy + 0.5f );
++	}
++
+ 	gap = ScaleForRes( GetCrosshairGap( weaponId ), ScreenHeight * gHUD.m_flScale );
+ 	length = ScaleForRes( xhair_size->value, ScreenHeight * gHUD.m_flScale );
+ 	thickness = ScaleForRes( xhair_thick->value, ScreenHeight * gHUD.m_flScale );
+diff --git a/cl_dll/view.cpp b/cl_dll/view.cpp
+--- a/cl_dll/view.cpp
++++ b/cl_dll/view.cpp
+@@ -60,6 +60,11 @@
+ #define	CAM_MODE_RELAX		1
+ #define CAM_MODE_FOCUS		2
+ 
++// recoil angles (pitch, yaw) that are drawn as crosshair offset, not as view shake
++float g_vCrossRecoil[2];
++float g_flCrossRecoilTime;
++cvar_t *cl_followrecoil;
++
+ vec3_t v_origin, v_angles, v_cl_angles, v_sim_org, v_lastAngles, ev_punchangle;
+ Vector dead_viewangles( 0, 0, 0 ); // fake viewangles, for fixing
+ float  v_frametime, v_lastDistance;
+@@ -905,7 +910,21 @@ void V_CalcNormalRefdef ( struct ref_params_s *pparams )
+ 		view->model = NULL;
+ 
+ 	// Add in the punchangle, if any
+-	pparams->viewangles = pparams->viewangles + pparams->punchangle;
++	// cl_followrecoil moves a part of it from the view to the crosshair, as CS2 does:
++	// the view shakes less and the crosshair shows where bullets will go
++	{
++		float follow = cl_followrecoil ? cl_followrecoil->value : 0.0f;
++
++		if ( follow < 0.0f ) follow = 0.0f;
++		else if ( follow > 1.0f ) follow = 1.0f;
++
++		g_vCrossRecoil[0] = pparams->punchangle[0] * follow;
++		g_vCrossRecoil[1] = pparams->punchangle[1] * follow;
++		g_flCrossRecoilTime = pparams->time;
++
++		for ( int i = 0; i < 3; i++ )
++			pparams->viewangles[i] += pparams->punchangle[i] * ( 1.0f - follow );
++	}
+ 
+ #if 0
+ 	// Include client side punch, too
+@@ -1873,6 +1892,8 @@ V_Init
+ */
+ void V_Init (void)
+ {
++	cl_followrecoil = gEngfuncs.pfnRegisterVariable( "cl_followrecoil", "0", FCVAR_ARCHIVE );
++
+ 	//gEngfuncs.pfnAddCommand ("centerview", V_StartPitchDrift );
+ 
+ 	scr_ofsx			= gEngfuncs.pfnRegisterVariable( "scr_ofsx","0", 0 );
