@@ -1,5 +1,8 @@
 name: Build and Deploy
-on: [ push, pull_request ]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: continuous
@@ -17,10 +20,6 @@ jobs:
           submodules: recursive
       - name: Fetch YaPB history
         run: git -C 3rdparty/yapb fetch --unshallow origin
-      - name: Apply client patch
-        run: |
-          git apply --check cs16-followrecoil.patch
-          git apply cs16-followrecoil.patch
       - name: Apply ReGameDLL patch
         run: |
           git -C 3rdparty/ReGameDLL_CS apply --check "$GITHUB_WORKSPACE/regame-killreward.patch"
@@ -65,32 +64,3 @@ jobs:
         with:
           name: Android
           path: android/CS16Client-Android.apk
-  release:
-    name: Release
-    runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
-    needs: [ android ]
-    permissions:
-      contents: write
-    steps:
-      - name: Fetch artifacts
-        uses: actions/download-artifact@v8
-        with:
-          merge-multiple: true
-      - name: Remove old release
-        run: |
-          TAG_NAME=${{ github.ref_name == 'main' && 'continuous' || format('continuous-{0}', github.ref_name) }}
-          echo "TAG_NAME=$TAG_NAME" >> $GITHUB_ENV
-          if gh release list --repo ${{ github.repository }} | grep -q -e "$TAG_NAME"; then
-            gh release delete "$TAG_NAME" --yes --cleanup-tag --repo ${{ github.repository }}
-          fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Upload new release
-        run: |
-          TAG_NAME=${{ github.ref_name == 'main' && 'continuous' || format('continuous-{0}', github.ref_name) }}
-          gh release create "$TAG_NAME" --title "CS16Client development build" \
-            --prerelease --generate-notes \
-            CS16Client-* --repo ${{ github.repository }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
