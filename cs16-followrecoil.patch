@@ -2,13 +2,16 @@ From: Claude <noreply@anthropic.com>
 Subject: [PATCH] cl_followrecoil: crosshair follows recoil like CS2
 
 cl_followrecoil (0..1, default 0) moves that part of the weapon punch from
-the view shake to the crosshair. The crosshair is drawn where the bullets go
-(player view angles + whole recoil), projected by the engine with the camera it
-really renders with, so it is right for any resolution, stretched or not, fov and
-zoom. Without the engine projection it falls back to the 4:3 vertical fov math.
-cl_followrecoil_scale (default 1) scales the offset to tune it.
+the view shake to the crosshair. The crosshair is the projection of
+"camera angles + the recoil the camera does not show", seen from the camera
+that is really drawn. Both the angles and the origin are taken at the end of
+V_CalcNormalRefdef (after shake, idle sway, roll, bob), so the crosshair
+cannot get out of step with the picture however long the spray is.
+cl_followrecoil_scale (default 1) scales the recoil angle that is shown.
+cl_followrecoil_debug 1 prints the used values 4 times a second.
 ---
 diff --git a/cl_dll/ammo.cpp b/cl_dll/ammo.cpp
+index 0dd4503..de13cb0 100644
 --- a/cl_dll/ammo.cpp
 +++ b/cl_dll/ammo.cpp
 @@ -25,6 +25,8 @@
@@ -20,25 +23,31 @@ diff --git a/cl_dll/ammo.cpp b/cl_dll/ammo.cpp
  #include <stdio.h>
  #include "strl.h"
  
-@@ -1521,6 +1523,12 @@ void CHudAmmo::DrawCrosshairPadding( int _pad, int _x0, int _y0, int _x1, int _y1 )
+@@ -1521,6 +1523,14 @@ void CHudAmmo::DrawCrosshairPadding( int _pad, int _x0, int _y0, int _x1, int _y
  	DrawUtils::Draw2DQuad( x1, y0, x1 + pad, y1 );             // right part
  }
  
-+extern float g_vCrossPunch[2];
-+extern float g_flCrossFollow;
++// set at the end of V_CalcNormalRefdef (view.cpp), see cl_followrecoil
++extern float g_vCrossAng[3];	// angles of the camera that is really drawn
++extern float g_vCrossOrg[3];	// origin of that camera
++extern float g_vCrossShift[2];	// pitch, yaw: recoil that is NOT in the camera (what the crosshair shows)
 +extern float g_flCrossRecoilTime;
-+extern float g_vCrossOrg[3];
 +extern cvar_t *cl_followrecoil_scale;
++extern cvar_t *cl_followrecoil_debug;
 +
  void CHudAmmo::DrawCrosshair( int weaponId )
  {
  	int center_x, center_y;
-@@ -1533,6 +1541,94 @@ void CHudAmmo::DrawCrosshair( int weaponId )
+@@ -1533,6 +1543,109 @@ void CHudAmmo::DrawCrosshair( int weaponId )
  	center_x = ( ScreenWidth / 2 ) * gHUD.m_flScale;
  	center_y = ( ScreenHeight / 2 ) * gHUD.m_flScale;
  
 +	// crosshair follows recoil, see cl_followrecoil in view.cpp
-+	if ( g_flCrossFollow > 0.0f && ( g_vCrossPunch[0] != 0.0f || g_vCrossPunch[1] != 0.0f ) && fabs( gEngfuncs.GetClientTime() - g_flCrossRecoilTime ) < 0.25 )
++	// The camera is drawn with (1 - cl_followrecoil) of the recoil, the bullets go where the camera would look
++	// with the whole recoil. So the crosshair is the projection of "camera angles + g_vCrossShift" seen from
++	// the camera that is really drawn. Nothing else is used (no view angles of the player, no own recoil math),
++	// so it cannot get out of step with the picture however long the spray is.
++	if ( ( g_vCrossShift[0] != 0.0f || g_vCrossShift[1] != 0.0f ) && fabs( gEngfuncs.GetClientTime() - g_flCrossRecoilTime ) < 0.25 )
 +	{
 +		// real screen size in pixels
 +		const float recoilW = ScreenWidth * gHUD.m_flScale;
@@ -46,24 +55,23 @@ diff --git a/cl_dll/ammo.cpp b/cl_dll/ammo.cpp
 +		const float recoilScale = cl_followrecoil_scale ? cl_followrecoil_scale->value : 1.0f;
 +		const float recoilLimitX = recoilW * 0.45f;
 +		const float recoilLimitY = recoilH * 0.45f;
-+		const float d2r = 3.14159265f / 180.0f;
-+
-+		// the bullets go along the view angles of the player plus the whole recoil,
-+		// the camera is drawn with the rest of it (1 - cl_followrecoil)
-+		float viewAngles[3];
-+		gEngfuncs.GetViewAngles( viewAngles );
-+
-+		const float shotP = ( viewAngles[0] + g_vCrossPunch[0] ) * d2r;
-+		const float shotY = ( viewAngles[1] + g_vCrossPunch[1] ) * d2r;
-+		const float camP = ( viewAngles[0] + g_vCrossPunch[0] * ( 1.0f - g_flCrossFollow ) ) * d2r;
-+		const float camY = ( viewAngles[1] + g_vCrossPunch[1] * ( 1.0f - g_flCrossFollow ) ) * d2r;
-+		const float camF[3] = { cosf( camP ) * cosf( camY ), cosf( camP ) * sinf( camY ), -sinf( camP ) };
-+		const float shot[3] = { cosf( shotP ) * cosf( shotY ), cosf( shotP ) * sinf( shotY ), -sinf( shotP ) };
 +		float dx = 0.0f, dy = 0.0f;
 +		bool projected = false;
 +
-+		// best way: the engine projects the bullet direction with the camera it really renders with
-+		// (view bob, roll, real fov), so it is right for any resolution, stretched or not, and any zoom
++		// where the bullets go: the camera angles plus the recoil that the camera does not show
++		float camAng[3], shotAng[3], camF[3], camR[3], camU[3], shotF[3];
++
++		for ( int i = 0; i < 3; i++ )
++			camAng[i] = shotAng[i] = g_vCrossAng[i];
++
++		shotAng[0] += g_vCrossShift[0] * recoilScale;
++		shotAng[1] += g_vCrossShift[1] * recoilScale;
++		AngleVectors( camAng, camF, camR, camU );
++		AngleVectors( shotAng, shotF, NULL, NULL );
++
++		// best way: the engine projects both directions with the camera it really renders with
++		// (roll, real fov, any resolution, stretched or not, any zoom). The camera direction itself is
++		// the point that must be in the middle of the screen, so only the difference of the two is used
 +		if ( gEngfuncs.pTriAPI && gEngfuncs.pTriAPI->WorldToScreen )
 +		{
 +			float p0[3], p1[3], s0[3] = { 0.0f, 0.0f, 0.0f }, s1[3] = { 0.0f, 0.0f, 0.0f };
@@ -71,23 +79,23 @@ diff --git a/cl_dll/ammo.cpp b/cl_dll/ammo.cpp
 +			for ( int i = 0; i < 3; i++ )
 +			{
 +				p0[i] = g_vCrossOrg[i] + camF[i] * 4096.0f;
-+				p1[i] = g_vCrossOrg[i] + shot[i] * 4096.0f;
++				p1[i] = g_vCrossOrg[i] + shotF[i] * 4096.0f;
 +			}
 +
 +			if ( !gEngfuncs.pTriAPI->WorldToScreen( p0, s0 ) && !gEngfuncs.pTriAPI->WorldToScreen( p1, s1 ) )
 +			{
-+				// depending on the engine the result is -1..1 with y up, or pixels with y down:
-+				// the camera direction (s0) is about 0,0 in the first case and half the screen in the second.
-+				// the crosshair is drawn at the screen center, so the offset is where the bullets go minus the center
-+				if ( fabs( s0[0] ) > 2.0f || fabs( s0[1] ) > 2.0f )
++				if ( fabs( s0[0] ) > 1.5f && fabs( s0[1] ) > 1.5f )
 +				{
-+					dx = s1[0] - recoilW * 0.5f;
-+					dy = s1[1] - recoilH * 0.5f;
++					// pixels of the render viewport, y down: s0 is the middle of it.
++					// converted to the size of the HUD, they can differ (lower render resolution)
++					dx = ( s1[0] - s0[0] ) * recoilW / ( 2.0f * s0[0] );
++					dy = ( s1[1] - s0[1] ) * recoilH / ( 2.0f * s0[1] );
 +				}
 +				else
 +				{
-+					dx = s1[0] * 0.5f * recoilW;
-+					dy = -s1[1] * 0.5f * recoilH;
++					// -1..1, y up
++					dx = ( s1[0] - s0[0] ) * 0.5f * recoilW;
++					dy = -( s1[1] - s0[1] ) * 0.5f * recoilH;
 +				}
 +
 +				projected = true;
@@ -103,70 +111,80 @@ diff --git a/cl_dll/ammo.cpp b/cl_dll/ammo.cpp
 +			const bool adjusted = !adjustFov || adjustFov->value != 0.0f;
 +			const float recoilBase = ( adjusted && recoilW > recoilH * 4.0f / 3.0f ) ? recoilH * 4.0f / 3.0f : recoilW;
 +			const float recoilPixels = recoilBase * 0.5f / tanf( recoilFov * 3.14159265f / 360.0f );
-+			const float depth = shot[0] * camF[0] + shot[1] * camF[1] + shot[2] * camF[2];
++			const float depth = shotF[0] * camF[0] + shotF[1] * camF[1] + shotF[2] * camF[2];
 +
 +			if ( depth > 0.05f )
 +			{
-+				const float right = shot[0] * sinf( camY ) - shot[1] * cosf( camY );
-+				const float up = shot[0] * sinf( camP ) * cosf( camY ) + shot[1] * sinf( camP ) * sinf( camY ) + shot[2] * cosf( camP );
++				const float right = shotF[0] * camR[0] + shotF[1] * camR[1] + shotF[2] * camR[2];
++				const float up = shotF[0] * camU[0] + shotF[1] * camU[1] + shotF[2] * camU[2];
 +
 +				dx = right / depth * recoilPixels;
 +				dy = -up / depth * recoilPixels;
 +			}
 +		}
 +
-+		dx *= recoilScale;
-+		dy *= recoilScale;
-+
 +		if ( dx < -recoilLimitX ) dx = -recoilLimitX; else if ( dx > recoilLimitX ) dx = recoilLimitX;
 +		if ( dy < -recoilLimitY ) dy = -recoilLimitY; else if ( dy > recoilLimitY ) dy = recoilLimitY;
 +
 +		center_x += (int)floorf( dx + 0.5f );
 +		center_y += (int)floorf( dy + 0.5f );
++
++		// cl_followrecoil_debug 1: prints what the crosshair uses, 4 times a second
++		if ( cl_followrecoil_debug && cl_followrecoil_debug->value != 0.0f )
++		{
++			static float nextDebug = 0.0f;
++			const float now = gEngfuncs.GetClientTime();
++
++			if ( now > nextDebug || now < nextDebug - 1.0f )
++			{
++				nextDebug = now + 0.25f;
++				gEngfuncs.Con_Printf( "followrecoil: cam %.2f %.2f %.2f | shift %.2f %.2f | offset %d %d px | %s | screen %.0fx%.0f\n",
++					g_vCrossAng[0], g_vCrossAng[1], g_vCrossAng[2], g_vCrossShift[0], g_vCrossShift[1],
++					(int)floorf( dx + 0.5f ), (int)floorf( dy + 0.5f ), projected ? "engine projection" : "fallback", recoilW, recoilH );
++			}
++		}
 +	}
 +
  	gap = ScaleForRes( GetCrosshairGap( weaponId ), ScreenHeight * gHUD.m_flScale );
  	length = ScaleForRes( xhair_size->value, ScreenHeight * gHUD.m_flScale );
  	thickness = ScaleForRes( xhair_thick->value, ScreenHeight * gHUD.m_flScale );
 diff --git a/cl_dll/view.cpp b/cl_dll/view.cpp
+index b3a5651..9c6597f 100644
 --- a/cl_dll/view.cpp
 +++ b/cl_dll/view.cpp
-@@ -60,6 +60,14 @@
+@@ -60,6 +60,15 @@ extern cvar_t	*cl_vsmoothing;
  #define	CAM_MODE_RELAX		1
  #define CAM_MODE_FOCUS		2
  
-+// recoil angles (pitch, yaw) that are drawn as crosshair offset, not as view shake
-+float g_vCrossPunch[2];
-+float g_flCrossFollow;
++// cl_followrecoil: a part of the recoil is not put into the camera but shown as crosshair offset (ammo.cpp)
++float g_vCrossAng[3];		// camera angles that are really drawn
++float g_vCrossOrg[3];		// camera origin
++float g_vCrossShift[2];		// pitch, yaw of the recoil that is not in the camera
 +float g_flCrossRecoilTime;
-+float g_vCrossOrg[3];
 +cvar_t *cl_followrecoil;
 +cvar_t *cl_followrecoil_scale;
++cvar_t *cl_followrecoil_debug;
 +
  vec3_t v_origin, v_angles, v_cl_angles, v_sim_org, v_lastAngles, ev_punchangle;
  Vector dead_viewangles( 0, 0, 0 ); // fake viewangles, for fixing
  float  v_frametime, v_lastDistance;
-@@ -905,7 +913,26 @@ void V_CalcNormalRefdef ( struct ref_params_s *pparams )
+@@ -905,7 +914,22 @@ void V_CalcNormalRefdef ( struct ref_params_s *pparams )
  		view->model = NULL;
  
  	// Add in the punchangle, if any
 -	pparams->viewangles = pparams->viewangles + pparams->punchangle;
 +	// cl_followrecoil moves a part of it from the view to the crosshair, as CS2 does:
 +	// the view shakes less and the crosshair shows where bullets will go
++	float crossShift[2] = { 0.0f, 0.0f };
 +	{
 +		float follow = cl_followrecoil ? cl_followrecoil->value : 0.0f;
 +
 +		if ( follow < 0.0f ) follow = 0.0f;
 +		else if ( follow > 1.0f ) follow = 1.0f;
 +
-+		// the whole recoil and the camera origin, the crosshair offset is made from them in ammo.cpp
-+		g_flCrossFollow = follow;
-+		g_vCrossPunch[0] = pparams->punchangle[0];
-+		g_vCrossPunch[1] = pparams->punchangle[1];
-+		g_flCrossRecoilTime = pparams->time;
-+		g_vCrossOrg[0] = pparams->vieworg[0];
-+		g_vCrossOrg[1] = pparams->vieworg[1];
-+		g_vCrossOrg[2] = pparams->vieworg[2];
++		// the part that is not drawn in the camera, in degrees. Camera angles + this = where bullets go
++		crossShift[0] = pparams->punchangle[0] * follow;
++		crossShift[1] = pparams->punchangle[1] * follow;
 +
 +		for ( int i = 0; i < 3; i++ )
 +			pparams->viewangles[i] += pparams->punchangle[i] * ( 1.0f - follow );
@@ -174,12 +192,39 @@ diff --git a/cl_dll/view.cpp b/cl_dll/view.cpp
  
  #if 0
  	// Include client side punch, too
-@@ -1873,6 +1900,9 @@ V_Init
+@@ -1056,6 +1080,25 @@ void V_CalcNormalRefdef ( struct ref_params_s *pparams )
+ 	lasttime = pparams->time;
+ 
+ 	v_origin = pparams->vieworg;
++
++	// What is really drawn is known only here (shake, idle sway, roll, bob and third person are done):
++	// the crosshair is the projection of these angles plus the recoil that the camera does not show
++	if ( CL_IsThirdPerson() || pparams->viewentity > pparams->maxclients || pparams->health <= 0 )
++	{
++		g_vCrossShift[0] = g_vCrossShift[1] = 0.0f;
++	}
++	else
++	{
++		g_vCrossAng[0] = pparams->viewangles[0];
++		g_vCrossAng[1] = pparams->viewangles[1];
++		g_vCrossAng[2] = pparams->viewangles[2];
++		g_vCrossOrg[0] = pparams->vieworg[0];
++		g_vCrossOrg[1] = pparams->vieworg[1];
++		g_vCrossOrg[2] = pparams->vieworg[2];
++		g_vCrossShift[0] = crossShift[0];
++		g_vCrossShift[1] = crossShift[1];
++		g_flCrossRecoilTime = pparams->time;
++	}
+ }
+ 
+ // Get the origin of the Observer based around the target's position and angles
+@@ -1873,6 +1916,10 @@ V_Init
  */
  void V_Init (void)
  {
 +	cl_followrecoil = gEngfuncs.pfnRegisterVariable( "cl_followrecoil", "0", FCVAR_ARCHIVE );
 +	cl_followrecoil_scale = gEngfuncs.pfnRegisterVariable( "cl_followrecoil_scale", "1", FCVAR_ARCHIVE );
++	cl_followrecoil_debug = gEngfuncs.pfnRegisterVariable( "cl_followrecoil_debug", "0", 0 );
 +
  	//gEngfuncs.pfnAddCommand ("centerview", V_StartPitchDrift );
  
