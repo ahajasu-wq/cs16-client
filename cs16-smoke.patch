@@ -1,0 +1,256 @@
+diff --git a/cl_dll/events/event_createsmoke.cpp b/cl_dll/events/event_createsmoke.cpp
+index 0d267fb..117493b 100644
+--- a/cl_dll/events/event_createsmoke.cpp
++++ b/cl_dll/events/event_createsmoke.cpp
+@@ -28,13 +28,251 @@
+ #include "events.h"
+ 
+ #include "com_model.h"
++#include "pm_defs.h"
++#include <math.h>
+ 
+ #define SMOKE_CLOUDS 20
+ 
++// ---------------------------------------------------------------------------
++// CS2 style smoke. The server (mp_smoke_cs2 1) sends iparam1 = 1 with the first explosion and
++// iparam2 = 7 for every bullet that goes through the cloud. The cloud is drawn as puffs on a grid
++// that fills the free space around the grenade (not through walls), like the server's cells.
++// ---------------------------------------------------------------------------
++#define CS2_PUFF_CELL    64.0f
++#define CS2_PUFF_HALF    2
++#define CS2_PUFF_RADIUS  144.0f
++#define CS2_PUFF_BLOOM   1.4f
++#define CS2_PUFF_LIFE    18.0f
++#define CS2_PUFF_FADE    2.5f
++#define CS2_HOLE_TIME    1.6f
++#define CS2_MAX_HOLES    24
++
++struct cs2_hole_t
++{
++	Vector a, b;
++	float until;
++};
++
++static cs2_hole_t g_cs2Holes[CS2_MAX_HOLES];
++static int g_cs2HoleNext = 0;
++
++static float CS2_DistToSegment( const Vector &p, const Vector &a, const Vector &b )
++{
++	Vector ab = b - a;
++	float len2 = DotProduct( ab, ab );
++	float t = len2 > 0.001f ? DotProduct( p - a, ab ) / len2 : 0.0f;
++
++	if( t < 0.0f ) t = 0.0f;
++	else if( t > 1.0f ) t = 1.0f;
++
++	return ( p - ( a + ab * t )).Length();
++}
++
++// 1 = no hole near, 0 = right in a hole
++static float CS2_HoleFactor( const Vector &p, float now )
++{
++	float factor = 1.0f;
++
++	for( int i = 0; i < CS2_MAX_HOLES; i++ )
++	{
++		const cs2_hole_t &h = g_cs2Holes[i];
++
++		if( h.until <= now )
++			continue;
++
++		// the hole closes during its last 0.6 s
++		float open = ( h.until - now ) / 0.6f;
++		if( open > 1.0f ) open = 1.0f;
++
++		// puffs are big, so the clear zone is wider than the hole the server cuts
++		float d = CS2_DistToSegment( p, h.a, h.b );
++		float f = ( d - 30.0f ) / 60.0f;
++		if( f < 0.0f ) f = 0.0f;
++		if( f > 1.0f ) f = 1.0f;
++
++		f = 1.0f - open * ( 1.0f - f );
++
++		if( f < factor )
++			factor = f;
++	}
++
++	return factor;
++}
++
++static bool CS2_Blocked( const Vector &a, const Vector &b )
++{
++	pmtrace_t *tr = gEngfuncs.PM_TraceLine( (float *)&a, (float *)&b, PM_TRACELINE_PHYSENTSONLY, 2, -1 );
++
++	return tr->fraction < 1.0f || tr->startsolid;
++}
++
++static void CS2_PuffThink( struct tempent_s *te, float frametime, float currenttime )
++{
++	// fuser1: when this puff appears, fuser3: when it starts to fade
++	float a = 255.0f;
++	const float appear = te->entity.curstate.fuser1;
++
++	if( currenttime < appear )
++		a = 0.0f;
++	else if( currenttime < appear + 0.6f )
++		a = 255.0f * ( currenttime - appear ) / 0.6f;
++
++	if( currenttime >= te->entity.curstate.fuser3 )
++	{
++		float fade = 255.0f - ( currenttime - te->entity.curstate.fuser3 ) * ( 255.0f / CS2_PUFF_FADE );
++		if( fade < a ) a = fade;
++	}
++
++	a *= CS2_HoleFactor( te->entity.origin, currenttime );
++
++	te->entity.curstate.renderamt = a < 0.0f ? 0.0f : a;
++	EV_CS16Client_KillEveryRound( te, frametime, currenttime );
++}
++
++static void EV_CreateCS2Smoke( event_args_s *args )
++{
++	const model_t *pGasModel = gEngfuncs.GetSpritePointer( gHUD.m_hGasPuff );
++	const float now = gEngfuncs.GetClientTime();
++
++	static cvar_t *scaleVar = NULL;
++	if( !scaleVar )
++	{
++		scaleVar = gEngfuncs.pfnGetCvarPointer( "cl_smoke_scale" );
++		if( !scaleVar )
++			scaleVar = gEngfuncs.pfnRegisterVariable( "cl_smoke_scale", "5", FCVAR_ARCHIVE );
++	}
++
++	const int dim = CS2_PUFF_HALF * 2 + 1;
++	static char reach[7 * 7 * 7];
++	static short steps[7 * 7 * 7];
++	static short queue[7 * 7 * 7][3];
++	static const int dir[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
++
++	for( int i = 0; i < dim * dim * dim; i++ )
++		reach[i] = 0;
++
++	// same start point as the server cloud
++	Vector origin = args->origin;
++	origin.z += 12.0f;
++
++	int head = 0, tail = 0;
++	const int mid = CS2_PUFF_HALF;
++	reach[( mid * dim + mid ) * dim + mid] = 1;
++	queue[0][0] = queue[0][1] = queue[0][2] = mid;
++	steps[0] = 0;
++	tail = 1;
++
++	bool first = true;
++	const float speed = CS2_PUFF_RADIUS * 1.3f / CS2_PUFF_BLOOM;
++
++	while( head < tail )
++	{
++		const int cx = queue[head][0], cy = queue[head][1], cz = queue[head][2];
++		const int cs = steps[head];
++		head++;
++
++		Vector center( origin.x + ( cx - mid ) * CS2_PUFF_CELL, origin.y + ( cy - mid ) * CS2_PUFF_CELL, origin.z + ( cz - mid ) * CS2_PUFF_CELL );
++
++		// one puff for this cell
++		Vector org = center;
++
++		if( !first )
++		{
++			org.x += Com_RandomFloat( -14.0f, 14.0f );
++			org.y += Com_RandomFloat( -14.0f, 14.0f );
++			org.z += Com_RandomFloat( -10.0f, 10.0f );
++		}
++
++		TEMPENTITY *pTemp = gEngfuncs.pEfxAPI->CL_TempEntAllocNoModel( org );
++
++		if( pTemp )
++		{
++			// don't die when animation is ended
++			pTemp->flags |= ( FTENT_SPRANIMATELOOP | FTENT_CLIENTCUSTOM );
++			pTemp->flags &= ~( FTENT_NOMODEL );
++			pTemp->die = now + CS2_PUFF_LIFE + 1.0f;
++			pTemp->callback = CS2_PuffThink;
++
++			pTemp->entity.model = (struct model_s *)pGasModel;
++			pTemp->frameMax = max( 0, pGasModel->numframes - 1 );
++
++			pTemp->entity.curstate.fuser1 = now + cs * CS2_PUFF_CELL / speed; // appears
++			pTemp->entity.curstate.fuser3 = now + CS2_PUFF_LIFE - CS2_PUFF_FADE; // starts to fade
++			pTemp->entity.curstate.fuser4 = now;
++
++			pTemp->entity.curstate.renderamt = 0;
++			pTemp->entity.curstate.rendermode = kRenderTransAlpha;
++			pTemp->entity.curstate.rendercolor.r = Com_RandomLong( 210, 230 );
++			pTemp->entity.curstate.rendercolor.g = Com_RandomLong( 210, 230 );
++			pTemp->entity.curstate.rendercolor.b = Com_RandomLong( 210, 230 );
++			pTemp->entity.curstate.scale = scaleVar->value > 0.5f ? scaleVar->value : 5.0f;
++
++			// the puffs stay where they are, the cloud shape is the cell grid
++			pTemp->entity.baseline.origin.x = 0;
++			pTemp->entity.baseline.origin.y = 0;
++			pTemp->entity.baseline.origin.z = 0;
++
++			if( first )
++				gHUD.m_Spectator.AddOverviewEntityToList( gHUD.m_hGasPuff, &pTemp->entity, 14.0f );
++		}
++
++		first = false;
++
++		for( int d = 0; d < 6; d++ )
++		{
++			const int nx = cx + dir[d][0], ny = cy + dir[d][1], nz = cz + dir[d][2];
++
++			if( nx < 0 || ny < 0 || nz < 0 || nx >= dim || ny >= dim || nz >= dim )
++				continue;
++
++			const int ni = ( nz * dim + ny ) * dim + nx;
++
++			if( reach[ni] )
++				continue;
++
++			Vector to( origin.x + ( nx - mid ) * CS2_PUFF_CELL, origin.y + ( ny - mid ) * CS2_PUFF_CELL, origin.z + ( nz - mid ) * CS2_PUFF_CELL );
++
++			if(( to - origin ).Length() > CS2_PUFF_RADIUS )
++				continue;
++
++			if( CS2_Blocked( center, to ))
++				continue;
++
++			reach[ni] = 1;
++			queue[tail][0] = nx;
++			queue[tail][1] = ny;
++			queue[tail][2] = nz;
++			steps[tail] = cs + 1;
++			tail++;
++		}
++	}
++}
++
+ void EV_CreateSmoke(event_args_s *args)
+ {
+ 	TEMPENTITY *pTemp;
+ 
++	// a bullet went through the cloud: open a hole
++	if( args->iparam2 == 7 )
++	{
++		cs2_hole_t &h = g_cs2Holes[g_cs2HoleNext];
++		g_cs2HoleNext = ( g_cs2HoleNext + 1 ) % CS2_MAX_HOLES;
++
++		h.a = args->origin;
++		h.b = args->angles;
++		h.until = gEngfuncs.GetClientTime() + CS2_HOLE_TIME;
++		return;
++	}
++
++	if( !args->bparam2 && args->iparam1 == 1 ) // first explosion of the CS2 smoke
++	{
++		for( int i = 0; i < CS2_MAX_HOLES; i++ )
++			g_cs2Holes[i].until = 0.0f;
++
++		EV_CreateCS2Smoke( args );
++		return;
++	}
++
+ 	if( !args->bparam2 ) //first explosion
+ 	{
+ 		const model_t *pGasModel = gEngfuncs.GetSpritePointer(gHUD.m_hGasPuff);
