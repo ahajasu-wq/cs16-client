@@ -1,0 +1,61 @@
+diff --git a/regamedll/dlls/multiplay_gamerules.cpp b/regamedll/dlls/multiplay_gamerules.cpp
+index 4c1af66..8aca437 100644
+--- a/regamedll/dlls/multiplay_gamerules.cpp
++++ b/regamedll/dlls/multiplay_gamerules.cpp
+@@ -2660,8 +2660,26 @@ bool CHalfLifeMultiplay::CheckGameOver()
+ 	return false;
+ }
+ 
++// mp_infinite_match 1: the match never ends by time, rounds, wins or frags
++static bool InfiniteMatch()
++{
++	static cvar_t *infinite = nullptr;
++
++	if (!infinite)
++	{
++		static cvar_t cvar = { "mp_infinite_match", "1", FCVAR_SERVER, 1.0f, nullptr };
++		CVAR_REGISTER(&cvar);
++		infinite = CVAR_GET_POINTER("mp_infinite_match");
++	}
++
++	return infinite && infinite->value != 0.0f;
++}
++
+ bool CHalfLifeMultiplay::CheckTimeLimit()
+ {
++	if (InfiniteMatch())
++		return false;
++
+ 	if (timelimit.value < 0)
+ 	{
+ 		CVAR_SET_FLOAT("mp_timelimit", 0);
+@@ -2700,6 +2718,9 @@ bool CHalfLifeMultiplay::CheckTimeLimit()
+ 
+ bool CHalfLifeMultiplay::CheckMaxRounds()
+ {
++	if (InfiniteMatch())
++		return false;
++
+ 	if (m_iMaxRounds != 0 && m_iTotalRoundsPlayed >= m_iMaxRounds)
+ 	{
+ 		ALERT(at_console, "Changing maps due to maximum rounds have been met\n");
+@@ -2712,6 +2733,9 @@ bool CHalfLifeMultiplay::CheckMaxRounds()
+ 
+ bool CHalfLifeMultiplay::CheckWinLimit()
+ {
++	if (InfiniteMatch())
++		return false;
++
+ 	// has one team won the specified number of rounds?
+ 	if (m_iMaxRoundsWon != 0 && (m_iNumCTWins >= m_iMaxRoundsWon || m_iNumTerroristWins >= m_iMaxRoundsWon))
+ 	{
+@@ -2728,6 +2752,9 @@ bool CHalfLifeMultiplay::CheckWinLimit()
+ 
+ bool CHalfLifeMultiplay::CheckFragLimit()
+ {
++	if (InfiniteMatch())
++		return false;
++
+ #ifdef REGAMEDLL_ADD
+ 	int fragsRemaining = 0;
+ 
