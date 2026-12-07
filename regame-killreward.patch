@@ -1,0 +1,81 @@
+diff --git a/regamedll/dlls/game.cpp b/regamedll/dlls/game.cpp
+index 7f3e810..3f224e2 100644
+--- a/regamedll/dlls/game.cpp
++++ b/regamedll/dlls/game.cpp
+@@ -108,6 +108,7 @@ cvar_t scoreboard_showdefkit = { "mp_scoreboard_showdefkit", "1", FCVAR_SERVER,
+ 
+ cvar_t game_version          = { "game_version", APP_VERSION, FCVAR_SERVER, 0.0f, nullptr };
+ cvar_t maxmoney              = { "mp_maxmoney", "16000", FCVAR_SERVER, 0.0f, nullptr };
++cvar_t weapon_killreward     = { "mp_weapon_killreward", "1", FCVAR_SERVER, 1.0f, nullptr };
+ cvar_t round_infinite        = { "mp_round_infinite", "0", FCVAR_SERVER, 0.0f, nullptr };
+ cvar_t hegrenade_penetration = { "mp_hegrenade_penetration", "0", 0, 0.0f, nullptr };
+ cvar_t nadedrops             = { "mp_nadedrops", "0", 0, 0.0f, nullptr };
+@@ -394,6 +395,7 @@ void EXT_FUNC GameDLLInit()
+ 
+ 	CVAR_REGISTER(&game_version);
+ 	CVAR_REGISTER(&maxmoney);
++	CVAR_REGISTER(&weapon_killreward);
+ 	CVAR_REGISTER(&round_infinite);
+ 	CVAR_REGISTER(&hegrenade_penetration);
+ 	CVAR_REGISTER(&nadedrops);
+diff --git a/regamedll/dlls/game.h b/regamedll/dlls/game.h
+index 32e6ae0..6ef4734 100644
+--- a/regamedll/dlls/game.h
++++ b/regamedll/dlls/game.h
+@@ -137,6 +137,7 @@ extern cvar_t sk_scientist_heal3;
+ #ifdef REGAMEDLL_ADD
+ 
+ extern cvar_t maxmoney;
++extern cvar_t weapon_killreward;
+ extern cvar_t round_infinite;
+ extern cvar_t hegrenade_penetration;
+ extern cvar_t nadedrops;
+diff --git a/regamedll/dlls/multiplay_gamerules.cpp b/regamedll/dlls/multiplay_gamerules.cpp
+index 3c7176e..4c1af66 100644
+--- a/regamedll/dlls/multiplay_gamerules.cpp
++++ b/regamedll/dlls/multiplay_gamerules.cpp
+@@ -3930,6 +3930,35 @@ int CHalfLifeMultiplay::IPointsForKill(CBasePlayer *pAttacker, CBasePlayer *pKil
+ 	return 1;
+ }
+ 
++// money for a kill depends on the weapon, amounts are taken from CS2
++static int KillRewardForWeapon(CBasePlayer *pKiller, entvars_t *pInflictor)
++{
++	if (!weapon_killreward.value)
++		return REWARD_KILLED_ENEMY;
++
++	// anything but the player himself is a grenade
++	if (pInflictor != pKiller->pev || !pKiller->m_pActiveItem)
++		return REWARD_KILLED_ENEMY;
++
++	switch (pKiller->m_pActiveItem->m_iId)
++	{
++	case WEAPON_KNIFE:
++		return 1500;
++	case WEAPON_AWP:
++		return 100;
++	case WEAPON_M3:
++	case WEAPON_XM1014:
++		return 900;
++	case WEAPON_MAC10:
++	case WEAPON_TMP:
++	case WEAPON_MP5N:
++	case WEAPON_UMP45:
++		return 600;
++	default:
++		return REWARD_KILLED_ENEMY;
++	}
++}
++
+ LINK_HOOK_CLASS_VOID_CUSTOM_CHAIN(CHalfLifeMultiplay, CSGameRules, PlayerKilled, (CBasePlayer *pVictim, entvars_t *pKiller, entvars_t *pInflictor), pVictim, pKiller, pInflictor)
+ 
+ // Someone/something killed this player
+@@ -4049,7 +4078,7 @@ void EXT_FUNC CHalfLifeMultiplay::__API_HOOK(PlayerKilled)(CBasePlayer *pVictim,
+ 				UTIL_LogPrintf("\"%s<%i><%s><TERRORIST>\" triggered \"Assassinated_The_VIP\"\n", STRING(killer->pev->netname), GETPLAYERUSERID(killer->edict()), GETPLAYERAUTHID(killer->edict()));
+ 			}
+ 			else
+-				killer->AddAccount(REWARD_KILLED_ENEMY, RT_ENEMY_KILLED);
++				killer->AddAccount(KillRewardForWeapon(killer, pInflictor), RT_ENEMY_KILLED);
+ 
+ 			if (!(killer->m_flDisplayHistory & DHF_ENEMY_KILLED))
+ 			{
