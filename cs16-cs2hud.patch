@@ -1,0 +1,128 @@
+diff --git a/cl_dll/battery.cpp b/cl_dll/battery.cpp
+index 71f79ee..1785e47 100644
+--- a/cl_dll/battery.cpp
++++ b/cl_dll/battery.cpp
+@@ -108,11 +108,21 @@ int CHudBattery::Draw( float flTime )
+ 		a = MIN_ALPHA;
+ 	}
+ 
+-	DrawUtils::ScaleColors( r, g, b, a );
++	const bool cs2 = gHUD.hud_cs2 && gHUD.hud_cs2->value != 0.0f;
++
++	DrawUtils::ScaleColors( r, g, b, cs2 ? 255 : a );
+ 	
+ 	y = ScreenHeight - gHUD.m_iFontHeight - gHUD.m_iFontHeight / 2;
+ 	x = ScreenWidth / 5;
+ 
++	if( cs2 )
++	{
++		const int pad = max( 3, ScreenHeight / 120 );
++		const int nw = gHUD.GetSpriteRect( gHUD.m_HUD_number_0 ).Width() * 3;
++		const int bg = max( 0, min( 255, (int)gHUD.hud_cs2_bg->value ));
++		FillRGBABlend( x - pad, y - pad, m_hEmpty[m_enArmorType].rect.Width() + nw + pad * 2, gHUD.m_iFontHeight + pad * 2 + 6, 0, 0, 0, bg );
++	}
++
+ 	// make sure we have the right sprite handles
+ 	SPR_Set( m_hFull[m_enArmorType].spr, r, g, b );
+ 	SPR_DrawAdditive( 0, x, y, &m_hFull[m_enArmorType].rect );
+@@ -124,8 +134,20 @@ int CHudBattery::Draw( float flTime )
+ 	}
+ 
+ 	x += (m_hEmpty[m_enArmorType].rect.Width());
++	const int x0 = x;
+ 	x = DrawUtils::DrawHudNumber( x, y, DHN_3DIGITS|DHN_DRAWZERO, m_iBat, r, g, b );
+ 
++	if( cs2 )
++	{
++		const int w = x - x0;
++		const int by = y + gHUD.m_iFontHeight + 2;
++		const int h = max( 2, ScreenHeight / 300 );
++		const int fill = w * max( 0, min( 100, m_iBat )) / 100;
++
++		FillRGBABlend( x0, by, w, h, r, g, b, 90 );
++		FillRGBABlend( x0, by, fill, h, r, g, b, 255 );
++	}
++
+ 	return 1;
+ }
+ 
+diff --git a/cl_dll/health.cpp b/cl_dll/health.cpp
+index 117e099..2fef29c 100644
+--- a/cl_dll/health.cpp
++++ b/cl_dll/health.cpp
+@@ -265,7 +265,11 @@ void CHudHealth::DrawHealthBar( float flTime )
+ 	int HealthWidth;
+ 
+ 	GetPainColor( r, g, b, a );
+-	DrawUtils::ScaleColors(r, g, b, a );
++
++	const bool cs2 = gHUD.hud_cs2 && gHUD.hud_cs2->value != 0.0f;
++
++	// flat look: constant, not too bright, no flashing
++	DrawUtils::ScaleColors(r, g, b, cs2 ? 255 : a );
+ 
+ 	// Only draw health if we have the suit.
+ 	if (gHUD.m_iWeaponBits & (1<<(WEAPON_SUIT)))
+@@ -276,6 +280,16 @@ void CHudHealth::DrawHealthBar( float flTime )
+ 		y = ScreenHeight - gHUD.m_iFontHeight - gHUD.m_iFontHeight / 2;
+ 		x = CrossWidth /2;
+ 
++		if( cs2 )
++		{
++			// dark plate so the numbers stay readable on bright floors and same-colored guns
++			const int pad = max( 3, ScreenHeight / 120 );
++			const int px = CrossWidth / 2 - pad;
++			const int pw = CrossWidth / 2 + HealthWidth * 7 / 2 + pad * 2;
++			const int bg = max( 0, min( 255, (int)gHUD.hud_cs2_bg->value ));
++			FillRGBABlend( px, y - pad, pw, gHUD.m_iFontHeight + pad * 2 + 6, 0, 0, 0, bg );
++		}
++
+ 		SPR_Set(gHUD.GetSprite(m_HUD_cross), r, g, b);
+ 		SPR_DrawAdditive(0, x, y, &gHUD.GetSpriteRect(m_HUD_cross));
+ 
+@@ -287,6 +301,19 @@ void CHudHealth::DrawHealthBar( float flTime )
+ 			x = DrawUtils::DrawHudNumber2( x, y, g_PlayerExtraInfo[idx].sb_health, r, g, b );
+ 		else
+ 			x = DrawUtils::DrawHudNumber( x, y, DHN_3DIGITS | DHN_DRAWZERO, m_iHealth, r, g, b );
++
++		if( cs2 )
++		{
++			// thin underline like in CS2: dim track and a filled part of the health
++			const int x0 = CrossWidth + HealthWidth / 2;
++			const int w = x - x0;
++			const int by = y + gHUD.m_iFontHeight + 2;
++			const int h = max( 2, ScreenHeight / 300 );
++			const int fill = w * max( 0, min( 100, m_iHealth )) / 100;
++
++			FillRGBABlend( x0, by, w, h, r, g, b, 90 );
++			FillRGBABlend( x0, by, fill, h, r, g, b, 255 );
++		}
+ 	}
+ }
+ 
+diff --git a/cl_dll/hud.cpp b/cl_dll/hud.cpp
+index 9ae956c..43efaeb 100644
+--- a/cl_dll/hud.cpp
++++ b/cl_dll/hud.cpp
+@@ -331,6 +331,8 @@ void CHud :: Init( void )
+ 
+ 	hud_textmode = CVAR_CREATE( "hud_textmode", "0", FCVAR_ARCHIVE );
+ 	hud_colored  = CVAR_CREATE( "hud_colored", "0", FCVAR_ARCHIVE );
++	hud_cs2      = CVAR_CREATE( "hud_cs2", "0", FCVAR_ARCHIVE ); // flat CS2-like health/armor without glow
++	hud_cs2_bg   = CVAR_CREATE( "hud_cs2_bg", "150", FCVAR_ARCHIVE ); // dark plate behind it, 0-255
+ 	cl_righthand = CVAR_CREATE( "cl_righthand", "1", FCVAR_ARCHIVE );
+ 	cl_weather   = CVAR_CREATE( "cl_weather", "1", FCVAR_ARCHIVE );
+ 	cl_minmodels = CVAR_CREATE( "cl_minmodels", "0", FCVAR_ARCHIVE );
+diff --git a/cl_dll/hud.h b/cl_dll/hud.h
+index 0047462..b1aa7ab 100644
+--- a/cl_dll/hud.h
++++ b/cl_dll/hud.h
+@@ -1053,6 +1053,8 @@ public:
+ 	cvar_t *cl_gunsmoke;
+ 	cvar_t *hud_textmode;
+ 	cvar_t *hud_colored;
++	cvar_t *hud_cs2;
++	cvar_t *hud_cs2_bg;
+ 	cvar_t *cscl_currentmoney;
+ 	cvar_t *cscl_currentmap;
+ 	cvar_t *cscl_mapprefix;
