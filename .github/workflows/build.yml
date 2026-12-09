@@ -26,6 +26,10 @@ jobs:
           git -C 3rdparty/ReGameDLL_CS apply "$GITHUB_WORKSPACE/regame-killreward.patch"
           git -C 3rdparty/ReGameDLL_CS apply --check "$GITHUB_WORKSPACE/regame-infinite.patch"
           git -C 3rdparty/ReGameDLL_CS apply "$GITHUB_WORKSPACE/regame-infinite.patch"
+      - name: Apply client HUD patch
+        run: |
+          git apply --check "$GITHUB_WORKSPACE/cs16-cs2hud.patch"
+          git apply "$GITHUB_WORKSPACE/cs16-cs2hud.patch"
       - name: Install dependencies
         run: |
           sudo dpkg --add-architecture i386
